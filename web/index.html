@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>yterm</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #1a1b26; color: #a9b1d6; font: 13px system-ui, sans-serif; }
+  #bar { padding: 4px 10px; display: flex; gap: 12px; align-items: center; background: #16161e; }
+  #status { opacity: .8; }
+  #wrap { display: flex; justify-content: center; padding: 8px; }
+</style>
+</head>
+<body>
+<div id="bar"><b>yterm</b><span id="status">connecting…</span></div>
+<div id="wrap"><div id="term"></div></div>
+<script type="module">
+import { init, Terminal } from './vendor/ghostty-web.js';
+
+const status = document.getElementById('status');
+await init();
+
+const term = new Terminal({
+  fontSize: 14,
+  cursorBlink: true,
+  theme: { background: '#1a1b26', foreground: '#c0caf5' },
+});
+term.open(document.getElementById('term'));
+term.focus();
+
+const proto = location.protocol === 'https:' ? 'wss:' : 'ws:';
+const ws = new WebSocket(`${proto}//${location.host}/ws`);
+ws.binaryType = 'arraybuffer';
+const enc = new TextEncoder();
+let readOnly = false;
+
+ws.onopen = () => { status.textContent = 'connected'; };
+ws.onclose = () => { status.textContent = 'session ended'; };
+ws.onmessage = (e) => {
+  if (typeof e.data === 'string') {
+    const msg = JSON.parse(e.data);
+    if (msg.type === 'size') term.resize(msg.cols, msg.rows);
+    if (msg.type === 'mode') {
+      readOnly = msg.readOnly;
+      status.textContent = readOnly ? 'connected (view only)' : 'connected';
+    }
+    return;
+  }
+  term.write(new Uint8Array(e.data));
+};
+term.onData((data) => {
+  if (!readOnly && ws.readyState === WebSocket.OPEN) ws.send(enc.encode(data));
+});
+</script>
+</body>
+</html>
