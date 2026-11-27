@@ -35,7 +35,7 @@ var webFS embed.FS
 
 func main() {
 	relay := flag.String("relay", envOr("YONDER_RELAY", "http://localhost:8787"), "relay URL ($YONDER_RELAY)")
-	token := flag.String("token", os.Getenv("YONDER_TOKEN"), "relay token ($YONDER_TOKEN)")
+	token := flag.String("token", os.Getenv("YONDER_TOKEN"), "relay token; prefer $YONDER_TOKEN, since viewers can see the command line")
 	write := flag.Bool("write", false, "let viewers type (always asks you to approve each viewer)")
 	approve := flag.Bool("approve", false, "ask before letting each viewer in")
 	clip := flag.Bool("copy", false, "copy the link to the clipboard")
@@ -56,7 +56,7 @@ func run(relayURL, token string, writable, approve, clip bool) error {
 		return err
 	}
 
-	ui := &console{answers: make(chan byte, 1)}
+	ui := &console{}
 	opts := yonder.Options{Relay: relayURL, Token: token}
 	if approve {
 		opts.Approve = ui.approve
@@ -71,7 +71,8 @@ func run(relayURL, token string, writable, approve, clip bool) error {
 
 	shell := envOr("SHELL", "/bin/sh")
 	cmd := exec.Command(shell)
-	cmd.Env = append(os.Environ(), "TERM=xterm-256color", "YTERM_URL="+l.Addr().String())
+	// Viewers watch the shell, so the relay token must not be in its environment.
+	cmd.Env = append(childEnv(os.Environ()), "TERM=xterm-256color", "YTERM_URL="+l.Addr().String())
 	ptmx, err := pty.StartWithSize(cmd, &pty.Winsize{Cols: uint16(cols), Rows: uint16(rows)})
 	if err != nil {
 		return err
@@ -133,8 +134,7 @@ func run(relayURL, token string, writable, approve, clip bool) error {
 				return
 			}
 			b := buf[:n]
-			if ui.takesKey() {
-				ui.answers <- b[0]
+			if ui.answer(b[0]) {
 				b = b[1:]
 			}
 			if len(b) > 0 {
@@ -168,8 +168,8 @@ func run(relayURL, token string, writable, approve, clip bool) error {
 type console struct {
 	mu      sync.Mutex
 	rows    int
-	asking  bool
-	answers chan byte
+	answers chan byte  // the open prompt's answer, or nil
+	armed   time.Time  // keys before this belong to the shell
 	prompts sync.Mutex // one prompt at a time
 }
 
@@ -185,10 +185,19 @@ func (c *console) setRows(r int) {
 	c.mu.Unlock()
 }
 
-func (c *console) takesKey() bool {
+// answer gives key to the open prompt and reports whether it took it. Each
+// prompt takes one key, so a key can never answer a later prompt. Keys in the
+// first moment after a prompt appears go to the shell, since they were typed
+// before it was seen.
+func (c *console) answer(key byte) bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	return c.asking
+	if c.answers == nil || time.Now().Before(c.armed) {
+		return false
+	}
+	c.answers <- key // buffered, and only sent to once
+	c.answers = nil
+	return true
 }
 
 // bottomLine shows msg in reverse video on the last row without moving the cursor.
@@ -214,28 +223,33 @@ func (c *console) approve(ctx context.Context, v yonder.Visitor) bool {
 	if ctx.Err() != nil {
 		return false
 	}
+	answers := make(chan byte, 1)
 	c.mu.Lock()
-	c.asking = true
+	c.answers = answers
+	c.armed = time.Now().Add(300 * time.Millisecond)
 	c.mu.Unlock()
 	defer func() {
 		c.mu.Lock()
-		c.asking = false
+		c.answers = nil
 		c.mu.Unlock()
 		c.clearBottom()
 	}()
-	c.bottomLine(fmt.Sprintf("yterm: let %s in? (%s) [y/N]", clean(v.RemoteAddr, 45), clean(v.UserAgent, 60)))
+	// The address comes first; the browser name is quoted and labelled, so it
+	// cannot pass for part of the prompt.
+	c.bottomLine(fmt.Sprintf("yterm: let %s in? [y/N]  UA: %q", clean(v.RemoteAddr, 45), clean(v.UserAgent, 60)))
 	select {
-	case k := <-c.answers:
+	case k := <-answers:
 		return k == 'y' || k == 'Y'
 	case <-ctx.Done():
 		return false
 	}
 }
 
-// clean removes control characters so visitor data cannot inject terminal escapes.
+// clean removes control and format characters (such as bidi overrides) so
+// visitor data cannot inject terminal escapes or reorder the prompt.
 func clean(s string, max int) string {
 	s = strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) || r == unicode.ReplacementChar {
+		if unicode.IsControl(r) || unicode.In(r, unicode.Cf, unicode.Zl, unicode.Zp) || r == unicode.ReplacementChar {
 			return -1
 		}
 		return r
@@ -391,4 +405,15 @@ func envOr(k, def string) string {
 		return v
 	}
 	return def
+}
+
+// childEnv drops the relay token from env.
+func childEnv(env []string) []string {
+	out := env[:0:0]
+	for _, kv := range env {
+		if !strings.HasPrefix(kv, "YONDER_TOKEN=") {
+			out = append(out, kv)
+		}
+	}
+	return out
 }

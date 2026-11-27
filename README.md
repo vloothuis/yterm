@@ -36,10 +36,16 @@ on the terminal's bottom line and take the next key: `y` allows, anything else
 denies. Each yterm is one share, so several run side by side. The share ends
 when the shell exits.
 
+yterm removes `YONDER_TOKEN` from the shell's environment, because viewers
+watch the shell. Approval prompts show the viewer's address first and the
+browser name quoted after `UA:`, with control and format characters removed.
+Each prompt takes one key, and keys pressed in the first 300 ms after a prompt
+appears still go to the shell.
+
 | Flag | Default | Meaning |
 | --- | --- | --- |
 | `-relay` | `$YONDER_RELAY` or `http://localhost:8787` | Relay URL |
-| `-token` | `$YONDER_TOKEN` | Relay token |
+| `-token` | `$YONDER_TOKEN` | Relay token. Prefer the variable: viewers can see the command line with `ps` |
 | `-approve` | off | Ask before each viewer gets in |
 | `-write` | off | Let viewers type |
 | `-copy` | off | Copy the link to the clipboard |
